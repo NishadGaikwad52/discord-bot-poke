@@ -3,6 +3,7 @@ import { INTENTS, shouldTrigger, type MessageEvent } from "./filter";
 import type { Env } from "./types";
 
 const GATEWAY_URL = "https://gateway.discord.gg/?v=10&encoding=json";
+const POKE_INBOUND_API_URL = "https://poke.com/api/v1/inbound/api-message";
 const MAX_STORED = 50;
 
 // Gateway opcodes
@@ -96,11 +97,46 @@ export class DiscordGateway extends DurableObject<Env> {
     await this.notifyPoke(m);
   }
 
+  private buildMessage(m: MessageEvent): string {
+    const author = m.author?.global_name ?? m.author?.username ?? "unknown";
+    return [
+      "You are receiving a Discord mention. Cipher represents Nishad on Discord, so reply on his behalf.",
+      "Answer the message directly by calling the discord-bot MCP send_message tool with the channel_id below.",
+      "",
+      `channel_id: ${m.channel_id}`,
+      `guild_id: ${m.guild_id ?? "none"}`,
+      `message_id: ${m.id}`,
+      `author: ${author} (id: ${m.author?.id ?? "unknown"})`,
+      `timestamp: ${m.timestamp}`,
+      `message: ${m.content}`,
+    ].join("\n");
+  }
+
   private async notifyPoke(m: MessageEvent): Promise<void> {
-    const url = this.env.POKE_INGEST_URL;
-    if (!url) return;
+    const apiKey = this.env.POKE_API_KEY;
+    const legacyUrl = this.env.POKE_INGEST_URL;
+
+    if (apiKey) {
+      try {
+        const res = await fetch(POKE_INBOUND_API_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ message: this.buildMessage(m) }),
+        });
+        if (!res.ok) console.error("Poke inbound API failed", res.status);
+      } catch (e) {
+        console.error("Poke inbound API error", e);
+      }
+      return;
+    }
+
+    // Legacy fallback: used only when POKE_API_KEY is not configured.
+    if (!legacyUrl) return;
     try {
-      const res = await fetch(url, {
+      const res = await fetch(legacyUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
