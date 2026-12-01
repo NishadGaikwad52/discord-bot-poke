@@ -1,0 +1,123 @@
+import { DurableObject } from "cloudflare:workers";
+import { INTENTS, shouldTrigger, type MessageEvent } from "./filter";
+import type { Env } from "./types";
+
+const GATEWAY_URL = "https://gateway.discord.gg/?v=10&encoding=json";
+const MAX_STORED = 50;
+
+// Gateway opcodes
+const OP_DISPATCH = 0;
+const OP_HEARTBEAT = 1;
+const OP_IDENTIFY = 2;
+const OP_RECONNECT = 7;
+const OP_INVALID_SESSION = 9;
+const OP_HELLO = 10;
+const OP_HEARTBEAT_ACK = 11;
+
+export class DiscordGateway extends DurableObject<Env> {
+  private ws: WebSocket | null = null;
+  private botId = "";
+  private seq: number | null = null;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+
+  async fetch(request: Request): Promise<Response> {
+    const { pathname } = new URL(request.url);
+
+    if (pathname === "/ensure") {
+      await this.ensureConnected();
+      return new Response("ok");
+    }
+
+    if (pathname === "/mentions") {
+      const list = (await this.ctx.storage.get<MessageEvent[]>("mentions")) ?? [];
+      return Response.json(list);
+    }
+
+    return new Response("Not found", { status: 404 });
+  }
+
+  private async ensureConnected(): Promise<void> {
+    if (this.ws) return;
+
+    const res = await fetch(GATEWAY_URL, { headers: { Upgrade: "websocket" } });
+    const ws = res.webSocket;
+    if (!ws) throw new Error("Gateway WebSocket upgrade failed");
+
+    ws.accept();
+    this.ws = ws;
+    ws.addEventListener("message", (e) => {
+      void this.onMessage(e.data as string);
+    });
+    ws.addEventListener("close", () => this.cleanup());
+    ws.addEventListener("error", () => this.cleanup());
+  }
+
+  private async onMessage(raw: string): Promise<void> {
+    const payload = JSON.parse(raw);
+    if (typeof payload.s === "number") this.seq = payload.s;
+
+    switch (payload.op) {
+      case OP_HELLO:
+        this.startHeartbeat(payload.d.heartbeat_interval);
+        this.identify();
+        break;
+      case OP_HEARTBEAT:
+        this.send({ op: OP_HEARTBEAT, d: this.seq });
+        break;
+      case OP_HEARTBEAT_ACK:
+        break;
+      case OP_RECONNECT:
+      case OP_INVALID_SESSION:
+        this.ws?.close(4000, "reconnect requested");
+        break;
+      case OP_DISPATCH:
+        await this.onDispatch(payload.t, payload.d);
+        break;
+    }
+  }
+
+  private async onDispatch(type: string, data: any): Promise<void> {
+    if (type === "READY") {
+      this.botId = data.user.id;
+      return;
+    }
+    if (type === "MESSAGE_CREATE") {
+      if (!shouldTrigger(data as MessageEvent, this.botId)) return;
+      await this.record(data as MessageEvent);
+    }
+  }
+
+  private async record(m: MessageEvent): Promise<void> {
+    const list = (await this.ctx.storage.get<MessageEvent[]>("mentions")) ?? [];
+    list.push(m);
+    if (list.length > MAX_STORED) list.splice(0, list.length - MAX_STORED);
+    await this.ctx.storage.put("mentions", list);
+  }
+
+  private identify(): void {
+    this.send({
+      op: OP_IDENTIFY,
+      d: {
+        token: this.env.DISCORD_BOT_TOKEN,
+        intents: INTENTS,
+        properties: { os: "cloudflare", browser: "discord-bot-poke", device: "discord-bot-poke" },
+      },
+    });
+  }
+
+  private startHeartbeat(intervalMs: number): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = setInterval(() => this.send({ op: OP_HEARTBEAT, d: this.seq }), intervalMs);
+  }
+
+  private send(obj: unknown): void {
+    this.ws?.send(JSON.stringify(obj));
+  }
+
+  private cleanup(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
+    this.ws = null;
+    this.seq = null;
+  }
+}
