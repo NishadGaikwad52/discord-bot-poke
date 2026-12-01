@@ -89,9 +89,37 @@ export class DiscordGateway extends DurableObject<Env> {
 
   private async record(m: MessageEvent): Promise<void> {
     const list = (await this.ctx.storage.get<MessageEvent[]>("mentions")) ?? [];
+    if (list.some((x) => x.id === m.id)) return;
     list.push(m);
     if (list.length > MAX_STORED) list.splice(0, list.length - MAX_STORED);
     await this.ctx.storage.put("mentions", list);
+    await this.notifyPoke(m);
+  }
+
+  private async notifyPoke(m: MessageEvent): Promise<void> {
+    const url = this.env.POKE_INGEST_URL;
+    if (!url) return;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(this.env.POKE_INGEST_TOKEN ? { Authorization: `Bearer ${this.env.POKE_INGEST_TOKEN}` } : {}),
+        },
+        body: JSON.stringify({
+          event: "discord_mention",
+          message_id: m.id,
+          channel_id: m.channel_id,
+          guild_id: m.guild_id ?? null,
+          content: m.content,
+          author: m.author,
+          timestamp: m.timestamp,
+        }),
+      });
+      if (!res.ok) console.error("Poke ingest failed", res.status);
+    } catch (e) {
+      console.error("Poke ingest error", e);
+    }
   }
 
   private identify(): void {
