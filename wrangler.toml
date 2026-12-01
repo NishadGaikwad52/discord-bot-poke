@@ -12,3 +12,5 @@ new_sqlite_classes = ["DiscordGateway"]
 
 [triggers]
 crons = ["* * * * *"]
+
+[previews]
