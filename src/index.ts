@@ -20,6 +20,9 @@ export default {
     const url = new URL(req.url);
 
     if (url.pathname === "/health") {
+      if (!env.POKE_API_KEY?.trim() || !env.MCP_BEARER_TOKEN?.trim()) {
+        return new Response("required binding unavailable", { status: 503 });
+      }
       try {
         const stub = env.GATEWAY.get(env.GATEWAY.idFromName(GATEWAY_ID));
         await stub.fetch("https://gateway.internal/ensure");
