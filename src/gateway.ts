@@ -3,7 +3,6 @@ import { INTENTS, shouldTrigger, type MessageEvent } from "./filter";
 import type { Env } from "./types";
 
 const GATEWAY_URL = "https://gateway.discord.gg/?v=10&encoding=json";
-const TARGET_CHANNEL_ID = "1577031438895677520";
 const POKE_INBOUND_API_URL = "https://poke.com/api/v1/inbound/api-message";
 const CONNECTION_REVISION = "direct-poke-2026-12-13";
 const MAX_STORED = 50;
@@ -113,7 +112,6 @@ export class DiscordGateway extends DurableObject<Env> {
       return;
     }
     if (type === "MESSAGE_CREATE") {
-      if (data.channel_id !== TARGET_CHANNEL_ID) return;
       if (!shouldTrigger(data as MessageEvent, this.botId)) return;
       console.log(JSON.stringify({ message: "Discord mention accepted", message_id: data.id, channel_id: data.channel_id }));
       await this.record(data as MessageEvent);
