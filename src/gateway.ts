@@ -4,6 +4,7 @@ import type { Env } from "./types";
 
 const GATEWAY_URL = "https://gateway.discord.gg/?v=10&encoding=json";
 const TARGET_CHANNEL_ID = "1577031438895677520";
+const POKE_INBOUND_API_URL = "https://poke.com/api/v1/inbound/api-message";
 const MAX_STORED = 50;
 const POKE_REQUEST_TIMEOUT_MS = 10_000;
 
@@ -104,13 +105,11 @@ export class DiscordGateway extends DurableObject<Env> {
   }
 
   private async notifyPoke(m: MessageEvent): Promise<void> {
-    const url = this.env.POKE_INGEST_URL?.trim();
-    const token = this.env.POKE_INGEST_TOKEN?.trim();
-    if (!url || !token) {
+    const apiKey = this.env.POKE_API_KEY?.trim();
+    if (!apiKey) {
       console.error(JSON.stringify({
-        message: "Poke ingest is not configured",
-        has_url: Boolean(url),
-        has_token: Boolean(token),
+        message: "Poke direct API is not configured",
+        has_api_key: false,
       }));
       return;
     }
@@ -119,32 +118,43 @@ export class DiscordGateway extends DurableObject<Env> {
     const timeout = setTimeout(() => controller.abort(), POKE_REQUEST_TIMEOUT_MS);
     try {
       const payload = {
-        event: "discord_mention",
-        message_id: String(m.id),
-        channel_id: String(m.channel_id),
-        content: String(m.content ?? ""),
-        author: { username: String(m.author?.username ?? "unknown") },
+        message: this.buildMessage(m),
       };
-      const res = await fetch(url, {
+      const res = await fetch(POKE_INBOUND_API_URL, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
       const responseText = (await res.text()).slice(0, 500);
       if (!res.ok) {
-        console.error(JSON.stringify({ message: "Poke ingest failed", status: res.status, response: responseText }));
+        console.error(JSON.stringify({ message: "Poke direct API failed", status: res.status, response: responseText }));
         return;
       }
-      console.log(JSON.stringify({ message: "Poke ingest delivered", message_id: m.id, status: res.status }));
+      console.log(JSON.stringify({ message: "Poke direct API delivered", message_id: m.id, status: res.status }));
     } catch (error) {
-      console.error(JSON.stringify({ message: "Poke ingest request error", error: String(error) }));
+      console.error(JSON.stringify({ message: "Poke direct API request error", error: String(error) }));
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  private buildMessage(m: MessageEvent): string {
+    const author = m.author?.username ?? "unknown";
+    return [
+      "You are receiving a Discord mention. Cipher represents Nishad on Discord, so reply on his behalf.",
+      "Answer the message directly by calling the discord-bot MCP send_message tool with the channel_id below.",
+      "",
+      `channel_id: ${m.channel_id}`,
+      `guild_id: ${m.guild_id ?? "none"}`,
+      `message_id: ${m.id}`,
+      `author: ${author} (id: ${m.author?.id ?? "unknown"})`,
+      `timestamp: ${m.timestamp}`,
+      `message: ${m.content}`,
+    ].join("\n");
   }
 
   private identify(): void {
