@@ -1,7 +1,7 @@
 import { handleMcp } from "./mcp";
 import type { Env } from "./types";
 
-export { DiscordGateway } from "./gateway";
+export { DiscordGateway, DiscordGatewayV2 } from "./gateway";
 
 const GATEWAY_ID = "main";
 
@@ -20,6 +20,18 @@ export default {
     const url = new URL(req.url);
 
     if (url.pathname === "/health") {
+      try {
+        const stub = env.GATEWAY.get(env.GATEWAY.idFromName(GATEWAY_ID));
+        await stub.fetch("https://gateway.internal/ensure");
+        const status = await stub.fetch("https://gateway.internal/status");
+        const state = await status.json() as { connected?: boolean; ready?: boolean };
+        if (!state.connected || !state.ready) {
+          return new Response("gateway not ready", { status: 503 });
+        }
+      } catch (error) {
+        console.error(JSON.stringify({ message: "Gateway health check failed", error: String(error) }));
+        return new Response("gateway unavailable", { status: 503 });
+      }
       return new Response("ok");
     }
 
@@ -41,6 +53,10 @@ export default {
   // Keeps the Gateway connection alive and reconnects it after drops.
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     const stub = env.GATEWAY.get(env.GATEWAY.idFromName(GATEWAY_ID));
-    ctx.waitUntil(stub.fetch("https://gateway.internal/ensure"));
+    ctx.waitUntil(
+      stub.fetch("https://gateway.internal/ensure").catch((error) => {
+        console.error(JSON.stringify({ message: "Discord Gateway ensure failed", error: String(error) }));
+      }),
+    );
   },
 } satisfies ExportedHandler<Env>;

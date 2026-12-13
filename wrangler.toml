@@ -5,11 +5,15 @@ keep_vars = true
 
 [[durable_objects.bindings]]
 name = "GATEWAY"
-class_name = "DiscordGateway"
+class_name = "DiscordGatewayV2"
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["DiscordGateway"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["DiscordGatewayV2"]
 
 [triggers]
 crons = ["* * * * *"]

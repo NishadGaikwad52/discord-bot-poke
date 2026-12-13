@@ -5,6 +5,7 @@ import type { Env } from "./types";
 const GATEWAY_URL = "https://gateway.discord.gg/?v=10&encoding=json";
 const TARGET_CHANNEL_ID = "1577031438895677520";
 const POKE_INBOUND_API_URL = "https://poke.com/api/v1/inbound/api-message";
+const CONNECTION_REVISION = "direct-poke-2026-12-13";
 const MAX_STORED = 50;
 const POKE_REQUEST_TIMEOUT_MS = 10_000;
 
@@ -31,6 +32,14 @@ export class DiscordGateway extends DurableObject<Env> {
       return new Response("ok");
     }
 
+    if (pathname === "/status") {
+      return Response.json({
+        connected: this.ws?.readyState === WebSocket.OPEN,
+        ready: Boolean(this.botId),
+        has_sequence: this.seq !== null,
+      });
+    }
+
     if (pathname === "/mentions") {
       const list = (await this.ctx.storage.get<MessageEvent[]>("mentions")) ?? [];
       return Response.json(list);
@@ -40,21 +49,37 @@ export class DiscordGateway extends DurableObject<Env> {
   }
 
   private async ensureConnected(): Promise<void> {
-    if (this.ws) return;
+    const revision = await this.ctx.storage.get<string>("connection_revision");
+    if (revision !== CONNECTION_REVISION) {
+      this.ws?.close(4000, "connection revision changed");
+      this.cleanup();
+      await this.ctx.storage.put("connection_revision", CONNECTION_REVISION);
+    }
 
+    if (this.ws?.readyState === WebSocket.OPEN) return;
+    if (this.ws) this.cleanup();
+
+    console.log(JSON.stringify({ message: "Discord Gateway connecting" }));
     const res = await fetch(GATEWAY_URL, { headers: { Upgrade: "websocket" } });
     const ws = res.webSocket;
-    if (!ws) throw new Error("Gateway WebSocket upgrade failed");
+    if (!ws) throw new Error(`Gateway WebSocket upgrade failed (status ${res.status})`);
 
     ws.accept();
     this.ws = ws;
+    console.log(JSON.stringify({ message: "Discord Gateway WebSocket accepted" }));
     ws.addEventListener("message", (e) => {
       void this.onMessage(e.data as string).catch((error) => {
         console.error(JSON.stringify({ message: "Discord Gateway message handling failed", error: String(error) }));
       });
     });
-    ws.addEventListener("close", () => this.cleanup());
-    ws.addEventListener("error", () => this.cleanup());
+    ws.addEventListener("close", (event) => {
+      console.error(JSON.stringify({ message: "Discord Gateway closed", code: event.code, reason: event.reason }));
+      this.cleanup();
+    });
+    ws.addEventListener("error", () => {
+      console.error(JSON.stringify({ message: "Discord Gateway WebSocket error" }));
+      this.cleanup();
+    });
   }
 
   private async onMessage(raw: string): Promise<void> {
@@ -174,7 +199,7 @@ export class DiscordGateway extends DurableObject<Env> {
   }
 
   private send(obj: unknown): void {
-    this.ws?.send(JSON.stringify(obj));
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(obj));
   }
 
   private cleanup(): void {
@@ -184,3 +209,7 @@ export class DiscordGateway extends DurableObject<Env> {
     this.seq = null;
   }
 }
+
+// A new class name forces Cloudflare to create a fresh Durable Object instance
+// instead of retaining the pre-fix Gateway process across deployments.
+export class DiscordGatewayV2 extends DiscordGateway {}
