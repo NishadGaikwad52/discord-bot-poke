@@ -1,6 +1,7 @@
 name = "discord-bot-poke"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
+keep_vars = true
 
 [[durable_objects.bindings]]
 name = "GATEWAY"
