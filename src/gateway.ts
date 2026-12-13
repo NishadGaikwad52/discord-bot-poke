@@ -3,8 +3,9 @@ import { INTENTS, shouldTrigger, type MessageEvent } from "./filter";
 import type { Env } from "./types";
 
 const GATEWAY_URL = "https://gateway.discord.gg/?v=10&encoding=json";
-const POKE_INBOUND_API_URL = "https://poke.com/api/v1/inbound/api-message";
+const TARGET_CHANNEL_ID = "1577031438895677520";
 const MAX_STORED = 50;
+const POKE_REQUEST_TIMEOUT_MS = 10_000;
 
 // Gateway opcodes
 const OP_DISPATCH = 0;
@@ -47,7 +48,9 @@ export class DiscordGateway extends DurableObject<Env> {
     ws.accept();
     this.ws = ws;
     ws.addEventListener("message", (e) => {
-      void this.onMessage(e.data as string);
+      void this.onMessage(e.data as string).catch((error) => {
+        console.error(JSON.stringify({ message: "Discord Gateway message handling failed", error: String(error) }));
+      });
     });
     ws.addEventListener("close", () => this.cleanup());
     ws.addEventListener("error", () => this.cleanup());
@@ -80,10 +83,13 @@ export class DiscordGateway extends DurableObject<Env> {
   private async onDispatch(type: string, data: any): Promise<void> {
     if (type === "READY") {
       this.botId = data.user.id;
+      console.log(JSON.stringify({ message: "Discord Gateway ready", bot_id: this.botId }));
       return;
     }
     if (type === "MESSAGE_CREATE") {
+      if (data.channel_id !== TARGET_CHANNEL_ID) return;
       if (!shouldTrigger(data as MessageEvent, this.botId)) return;
+      console.log(JSON.stringify({ message: "Discord mention accepted", message_id: data.id, channel_id: data.channel_id }));
       await this.record(data as MessageEvent);
     }
   }
@@ -97,64 +103,47 @@ export class DiscordGateway extends DurableObject<Env> {
     await this.notifyPoke(m);
   }
 
-  private buildMessage(m: MessageEvent): string {
-    const author = m.author?.global_name ?? m.author?.username ?? "unknown";
-    return [
-      "You are receiving a Discord mention. Cipher represents Nishad on Discord, so reply on his behalf.",
-      "Answer the message directly by calling the discord-bot MCP send_message tool with the channel_id below.",
-      "",
-      `channel_id: ${m.channel_id}`,
-      `guild_id: ${m.guild_id ?? "none"}`,
-      `message_id: ${m.id}`,
-      `author: ${author} (id: ${m.author?.id ?? "unknown"})`,
-      `timestamp: ${m.timestamp}`,
-      `message: ${m.content}`,
-    ].join("\n");
-  }
-
   private async notifyPoke(m: MessageEvent): Promise<void> {
-    const apiKey = this.env.POKE_API_KEY;
-    const legacyUrl = this.env.POKE_INGEST_URL;
-
-    if (apiKey) {
-      try {
-        const res = await fetch(POKE_INBOUND_API_URL, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ message: this.buildMessage(m) }),
-        });
-        if (!res.ok) console.error("Poke inbound API failed", res.status);
-      } catch (e) {
-        console.error("Poke inbound API error", e);
-      }
+    const url = this.env.POKE_INGEST_URL?.trim();
+    const token = this.env.POKE_INGEST_TOKEN?.trim();
+    if (!url || !token) {
+      console.error(JSON.stringify({
+        message: "Poke ingest is not configured",
+        has_url: Boolean(url),
+        has_token: Boolean(token),
+      }));
       return;
     }
 
-    // Legacy fallback: used only when POKE_API_KEY is not configured.
-    if (!legacyUrl) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), POKE_REQUEST_TIMEOUT_MS);
     try {
-      const res = await fetch(legacyUrl, {
+      const payload = {
+        event: "discord_mention",
+        message_id: String(m.id),
+        channel_id: String(m.channel_id),
+        content: String(m.content ?? ""),
+        author: { username: String(m.author?.username ?? "unknown") },
+      };
+      const res = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(this.env.POKE_INGEST_TOKEN ? { Authorization: `Bearer ${this.env.POKE_INGEST_TOKEN}` } : {}),
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          event: "discord_mention",
-          message_id: m.id,
-          channel_id: m.channel_id,
-          guild_id: m.guild_id ?? null,
-          content: m.content,
-          author: m.author,
-          timestamp: m.timestamp,
-        }),
+        body: JSON.stringify(payload),
+        signal: controller.signal,
       });
-      if (!res.ok) console.error("Poke ingest failed", res.status);
-    } catch (e) {
-      console.error("Poke ingest error", e);
+      const responseText = (await res.text()).slice(0, 500);
+      if (!res.ok) {
+        console.error(JSON.stringify({ message: "Poke ingest failed", status: res.status, response: responseText }));
+        return;
+      }
+      console.log(JSON.stringify({ message: "Poke ingest delivered", message_id: m.id, status: res.status }));
+    } catch (error) {
+      console.error(JSON.stringify({ message: "Poke ingest request error", error: String(error) }));
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
